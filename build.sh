@@ -6,5 +6,5 @@ if [ "$(uname -m)" = arm64 ];then F=-mcpu=native;else F=-march=native;fi
 for S in 10x17 15x25;do
 D="-DROWS=${S%x*} -DCOLS=${S#*x}"
 c++ -std=c++17 -O3 $F $D -ffast-math -shared -fPIC solver.cpp -o s_$S.so
-if [ "$1" = wasm ];then $PY -m ziglang c++ $D -target wasm32-wasi -mexec-model=reactor -O3 -msimd128 -ffast-math -fno-exceptions -fno-rtti -s solver.cpp -o s_$S.wasm -Wl,--export=solve,--export=inbuf,--export=pathbuf,--export=pathlen,--export=params;fi
+if [ "$1" = wasm ];then $PY -m ziglang c++ $D -target wasm32-wasi -mexec-model=reactor -O3 -msimd128 -ffast-math -fno-exceptions -fno-rtti -s solver.cpp -o s_$S.wasm -Wl,--export=solve,--export=inbuf,--export=pathbuf,--export=pathlen;fi
 done

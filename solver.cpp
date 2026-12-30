@@ -1,6 +1,7 @@
 // 사과게임 솔버: 지운 개수별로 층을 나눈 빔 서치. 판 크기는 빌드할 때 -DROWS, -DCOLS로 정한다(기본 10행 17열).
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 #include <vector>
 #include <algorithm>
 #include <memory>
@@ -129,10 +130,31 @@ static Ctx me; // WASI에는 thread_local 소멸자 등록 함수가 없고 스�
 #else
 static thread_local Ctx me;
 #endif
+// mode 5(게임에서 사용): 빔 서치 점수를 직접 올리도록 학습한 계수(lab/es.py, 10x17). 층별 빔 폭 기울기와 자식 제한도 함께 쓴다.
+// [숫자 9][안 덮임 9][1~2번 덮임 9][수 크기 5] x (기본, 남은 비율에 따른 기울기)
+static const float W5[64]={
+  0.582476676f,1.51935792f,2.73717976f,3.94630504f,5.17619324f,6.30707693f,7.59954786f,8.68827343f,
+  9.2713089f,0.270989358f,0.761218071f,1.03652608f,1.3262037f,0.869408488f,1.23456836f,0.708091438f,
+  0.790929615f,0.840108037f,-0.526947558f,-0.348046631f,-0.147971019f,0.0753883347f,-0.135789216f,0.341990232f,
+  0.0440952592f,0.0899928585f,0.282198578f,-0.515796185f,-0.51327914f,-0.104399621f,-0.223645493f,-0.239128187f,
+  -0.22803849f,0.492908716f,0.373984784f,-0.629432619f,0.0903358087f,0.23096475f,0.250313014f,1.17035484f,
+  0.114048131f,-0.831932902f,0.110322207f,-0.729608178f,0.0152843967f,-0.365492642f,0.231200486f,0.253500074f,
+  0.45145303f,0.416928023f,0.0881987512f,-0.228108481f,-0.0529171899f,0.517383695f,0.0108354492f,0.238912135f,
+  0.0591582246f,-0.0779030919f,0.210538685f,-0.414729029f,0.285626978f,0.00437049847f,0.0552880913f,0.0294681359f};
+static const float SLOPE=1;static const int KIDS=2;
+static float eval5(const u8*b,const Move*mv,int k,const int*cv){
+  int left=0;for(int i=0;i<N;i++)left+=b[i]>0;float ph=left/(float)N-.5f,w[32],t[3][10]={{0}};
+  for(int i=0;i<32;i++)w[i]=W5[i]+ph*W5[32+i];
+  for(int v=1;v<10;v++){t[2][v]=w[v-1];t[0][v]=w[v-1]+w[8+v];t[1][v]=w[v-1]+w[17+v];}
+  float e=0;for(int i=0;i<N;i++)e+=t[cv[i]==0?0:cv[i]<3?1:2][b[i]];
+  for(int i=0;i<k;i++)e+=w[27+min(mv[i].n-2,4)];
+  return e;
+}
 static float evalState(const St&s,int mode){
   Move mv[MV];int k=gen(s.b,mv);
   if(mode==0)return A*s.sum;
   int cv[N];cover(mv,k,cv);
+  if(mode==5)return eval5(s.b,mv,k,cv);
   if(mode==2)return net(s.b,mv,k,cv);
   if(mode==3){float x[IN];feats(s.b,mv,k,cv,x);float o=0;for(int i=0;i<IN;i++)o+=x[i]*LW[i];return o;}
   int un=0;for(int i=0;i<N;i++)un+=s.b[i]&&!cv[i];
@@ -156,8 +178,11 @@ static int pickUnique(vector<Cand>&v,int cap,vector<u64>&tab){
   return out;
 }
 // dump: 특정 층의 상태를 뽑을 때 사용
-static int run(Ctx&X,const u8*b0,int K,int mode,int mult,Move*path,int*plen,int dl=-1,vector<St>*dump=nullptr){
-  const int cap=K*(mode?mult:1);const size_t keep=(size_t)cap*3;const float shift=mode==2?0:A*10;const u64 salt=xs(X.rs);
+static int run(Ctx&X,const u8*b0,int K0,int mode,int mult,Move*path,int*plen,int dl=-1,vector<St>*dump=nullptr){
+  const int mu=mode?mult:1;const float shift=mode==2?0:A*10;const u64 salt=xs(X.rs);
+  vector<int> KK(N+11,K0),used,over; // 층별 빔 폭
+  if(mode==5)for(int c=0;c<N+11;c++)KK[c]=max(1,(int)(K0*exp2f(SLOPE*(c/(float)N-.5f))+.5f));
+  const int mk=*max_element(KK.begin(),KK.end());
   auto&nodes=X.nodes;nodes.clear();nodes.push_back({-1,{}});
   vector<vector<St>> L(N+1);vector<vector<Cand>> cd(N+11);vector<float> cut(N+11,1e30f);
   vector<vector<Cand>> loc;vector<u64> tab;vector<float> ev;vector<int> id;
@@ -166,7 +191,7 @@ static int run(Ctx&X,const u8*b0,int K,int mode,int mult,Move*path,int*plen,int 
   s0.ev=evalState(s0,mode);
   int best=start,bn=0;
   for(int c=start;c<=N;c++){
-    auto&v=cd[c];int n=0;const int base=nodes.size();
+    const int K=KK[c],cap=K*mu;auto&v=cd[c];int n=0;const int base=nodes.size();
     auto build=[&](St&s,const Cand&q){s=L[c-q.m.n][q.par];apply(s,q);}; // 부모는 최대 10층 앞에 있음
     if(c==start){L[c].push_back(s0);if(c==dl&&dump){*dump=L[c];return best;}}
     else{
@@ -174,7 +199,12 @@ static int run(Ctx&X,const u8*b0,int K,int mode,int mult,Move*path,int*plen,int 
       n=pickUnique(v,cap,tab);ev.resize(n);id.resize(n);
       X.each(n,32,[&](int,int a,int z){St s;for(int i=a;i<z;i++){build(s,v[i]);ev[i]=evalState(s,mode);id[i]=i;}});
       if(c==dl&&dump){dump->resize(n);for(int i=0;i<n;i++)build((*dump)[i],v[i]);return c;}
-      if(n>K){nth_element(id.begin(),id.begin()+K,id.end(),[&](int a,int b){return ev[a]<ev[b];});n=K;}
+      if(n>K&&mode==5){ // 한 부모에서 최대 KIDS개. 모자라면 남은 것 중 좋은 순으로 채운다
+        sort(id.begin(),id.end(),[&](int a,int b){return ev[a]<ev[b];});
+        used.assign(11*(mk+1),0);over.clear();int g=0;
+        for(int i:id){int&u=used[v[i].m.n*mk+v[i].par];if(u<KIDS&&g<K){u++;id[g++]=i;}else over.push_back(i);}
+        copy(over.begin(),over.end(),id.begin()+g);n=K;}
+      else if(n>K){nth_element(id.begin(),id.begin()+K,id.end(),[&](int a,int b){return ev[a]<ev[b];});n=K;}
       L[c].resize(n);nodes.resize(base+n);best=c;bn=base;
     }
     // 살아남은 상태를 만들고 다음 수를 펼친다. 후보는 조각별로 모았다가 층별로 합친다.
@@ -187,10 +217,12 @@ static int run(Ctx&X,const u8*b0,int K,int mode,int mult,Move*path,int*plen,int 
         int k=gen(s.b,mv);
         for(int j=0;j<k;j++){const Move&w=mv[j];u64 h=s.h;
           for(int y=w.t;y<=w.b;y++)for(int x=w.l;x<=w.r;x++){int p=y*C+x;h^=Z[p][s.b[p]]^Z[p][0];}
-          float sc=s.ev-shift+(mix(h^salt^(u64)i<<40)&1023)*(1.f/1024);
+          float rm=shift;if(mode==5){rm=0;for(int y=w.t;y<=w.b;y++)for(int x=w.l;x<=w.r;x++)if(int d=s.b[y*C+x])rm+=W5[d-1];}
+          float sc=s.ev-rm+(mix(h^salt^(u64)i<<40)&1023)*(1.f/1024);
           if(sc<=cut[c+w.n])o[w.n-2].push_back({sc,i,w,h});}}});
     X.each(9,1,[&](int j,int,int){auto&t=cd[c+j+2];
       for(int ch=0;ch<chunks;ch++){auto&o=loc[ch*9+j];t.insert(t.end(),o.begin(),o.end());}
+      const size_t keep=(size_t)KK[c+j+2]*mu*3;
       if(t.size()>keep*2+64){nth_element(t.begin(),t.begin()+keep-1,t.end(),[](const Cand&a,const Cand&b){return a.s<b.s;});
         cut[c+j+2]=t[keep-1].s;t.resize(keep);}});
     vector<Cand>().swap(v);

@@ -11,7 +11,7 @@ def replay(b,score):
 if __name__=='__main__':
     L.params(1,.3,1);L.alpha(2);L.load(f(np.fromfile('w3.bin',np.float32)))
     n=int(sys.argv[1]) if len(sys.argv)>1 else 100
-    for K,m in((1,0),(50,1),(400,1),(50,4)):
+    for K,m in((1,0),(50,1),(400,1),(50,4),(100,5),(400,5)):
         L.seed(1);s=[]
         for b in boards(n,31):s.append(L.solve(p(b),K,m,3));replay(b,s[-1])
         print('mode',m,'K',K,'경로 재생 통과',n,'판, 평균',np.mean(s))

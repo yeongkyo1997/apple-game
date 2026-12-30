@@ -20,10 +20,24 @@ with sync_playwright() as p:
             assert pg.evaluate("localStorage.getItem(bestKey())")==str(m[2]);pg.screenshot(path=f'e{w}_{size}.png')
             pg.click('#go2');t=time.time();pg.wait_for_function("ai==='play'",timeout=60000);t=time.time()-t
             pg.wait_for_selector('#over:not([hidden])',timeout=90000);s=pg.evaluate('score');assert s==n-pg.evaluate('board.filter(v=>v).length')
-            print(w,size,'사과 폭 %.0fpx'%pg.evaluate('S*cv.getBoundingClientRect().width/cv.width'),'드래그',m[2],'풀이 %.2f초'%t,'AI',s,'/',n,'위반',pg.evaluate('bad'),err)
+            # 같은 판을 정밀 풀이로 다시 푼다
+            assert pg.inner_text('#go2')=='정밀 풀이';pg.screenshot(path=f'q{w}_{size}.png')
+            pg.click('#go2');d=time.time();pg.wait_for_timeout(1200);pg.screenshot(path=f'd{w}_{size}.png');pg.wait_for_function("ai==='play'",timeout=120000);d=time.time()-d
+            pg.wait_for_selector('#over:not([hidden])',timeout=90000);z=pg.evaluate('score');assert z==n-pg.evaluate('board.filter(v=>v).length') and not pg.is_visible('#go2')
+            assert z>=s and (f'빠른 풀이는 {s}점' if z>s else '나은 답을 찾지 못했') in pg.inner_text('#msg') and f'내 점수는 {m[2]}점' in pg.inner_text('#msg');pg.screenshot(path=f'f{w}_{size}.png')
+            print(w,size,'사과 폭 %.0fpx'%pg.evaluate('S*cv.getBoundingClientRect().width/cv.width'),'드래그',m[2],'풀이 %.2f초'%t,'AI',s,'정밀 %.2f초'%d,z,'/',n,'위반',pg.evaluate('bad'),err)
         # 풀이 도중 크기를 바꾸면 취소되고 시작 화면으로 돌아간다. 고른 크기와 최고 점수는 새로 열어도 남는다
         pg.click('#go');pg.click('#ai');pg.wait_for_function("ai==='play'");pg.select_option('#size','10x17');pg.wait_for_timeout(1500)
         assert pg.evaluate("ai===null&&board.length===170&&board.every(v=>v)&&score===0") and pg.inner_text('#title')=='사과게임' and not pg.is_visible('#go2')
+        # 정밀 풀이 도중 새 게임을 시작하면 계산을 멈추고, 이어서 부른 풀이는 새 판의 답을 낸다
+        pg.evaluate("()=>{start();quick={score:0,moves:[]};runAI(true)}");pg.wait_for_timeout(500);assert pg.evaluate("ai==='deep'&&busy")
+        # 정밀 풀이가 더 낮으면 빠른 풀이를 다시 보여준다
+        pg.evaluate("()=>{const os=solve;window.os=os;solve=async(b,d)=>d?{score:0,moves:[]}:os(b,d);start();runAI(false)}")
+        pg.wait_for_selector('#over:not([hidden])',timeout=90000);s=pg.evaluate('score');pg.click('#go2');pg.wait_for_selector('#over:not([hidden])',timeout=90000)
+        assert pg.evaluate('score')==s and '나은 답을 찾지 못했' in pg.inner_text('#msg')
+        pg.evaluate("()=>{solve=window.os;start();quick={score:0,moves:[]};runAI(true)}");pg.wait_for_timeout(500)
+        pg.click('#again');assert pg.evaluate("!busy&&playing&&ai===null&&first.every((v,i)=>v===board[i])")
+        pg.click('#ai');pg.wait_for_selector('#over:not([hidden])',timeout=90000);assert pg.evaluate("bad===0&&score===170-board.filter(v=>v).length&&score>100")
         pg.select_option('#size','15x25');bst=pg.inner_text('#best');pg.reload();assert pg.input_value('#size')=='15x25' and pg.evaluate('board.length')==375 and pg.inner_text('#best')==bst!='0'
         assert not err;print(w,'취소·저장 확인')
     b.close()
