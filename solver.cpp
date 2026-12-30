@@ -1,4 +1,4 @@
-// 사과게임 솔버: 지운 개수별로 층을 나눈 빔 서치. 판은 항상 10행 17열.
+// 사과게임 솔버: 지운 개수별로 층을 나눈 빔 서치. 판 크기는 빌드할 때 -DROWS, -DCOLS로 정한다(기본 10행 17열).
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -13,7 +13,11 @@
 #endif
 using namespace std;
 typedef uint8_t u8; typedef uint64_t u64;
-enum{R=10,C=17,N=170,MV=1024}; // MV: 한 판에서 가능한 수는 (위,아래,왼쪽) 조합 935개 이하
+#ifndef ROWS
+#define ROWS 10
+#define COLS 17
+#endif
+enum{R=ROWS,C=COLS,N=R*C,MV=R*(R+1)/2*C}; // MV: (위,아래,왼쪽)마다 가능한 수는 하나뿐
 #define API extern "C" __attribute__((visibility("default"),used))
 struct Move{u8 t,l,b,r,n;};
 static u64 xs(u64&s){s^=s<<13;s^=s>>7;s^=s<<17;return s;}
@@ -107,7 +111,7 @@ struct St{u8 b[N];u64 h;int node;float ev;int sum;};
 struct Cand{float s;int par;Move m;u64 h;};
 // 호출한 스레드마다 하나씩 갖는 상태. 가중치와 params는 전역이며 푸는 동안 바꾸지 않는다.
 struct Ctx{
-  u64 rs=88172645463325252ull;int T=1;vector<Node> nodes;Move P[100];int PL=0;
+  u64 rs=88172645463325252ull;int T=1;vector<Node> nodes;Move P[N/2+1];int PL=0;
 #ifndef __wasm__
   unique_ptr<Pool> pool;
 #endif

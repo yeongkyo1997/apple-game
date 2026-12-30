@@ -18,6 +18,7 @@ button{font:inherit;font-size:15px;border:0;border-radius:10px;padding:8px 12px;
 #track{flex:1;height:12px;border-radius:6px;background:#0006;overflow:hidden}
 #fill{height:100%;background:#8fd14f;transform-origin:left}
 #sec{width:3.5ch;text-align:right}
+#size{font:inherit;font-size:16px;border:0;border-radius:10px;padding:6px 8px;background:#f3dfb4;color:#4a2b12}
 main{flex:1;min-height:0;width:100%;display:grid;place-items:center;position:relative}
 canvas{touch-action:none;border-radius:14px;box-shadow:0 8px 24px #0008}
 #over{position:absolute;inset:0;display:grid;place-items:center}
@@ -30,13 +31,20 @@ canvas{touch-action:none;border-radius:14px;box-shadow:0 8px 24px #0008}
 </head>
 <body>
 <header>점수 <b id="score">0</b><small>최고 <span id="best">0</span></small><button id="snd">소리 켬</button><button id="again">새 게임</button></header>
-<div id="bar"><div id="track"><div id="fill"></div></div><span id="sec">120</span></div>
+<div id="bar"><div id="track"><div id="fill"></div></div><span id="sec">120</span><select id="size" aria-label="판 크기"><option value="10x17">보통 10×17</option><option value="15x25">크게 15×25</option></select></div>
 <main><canvas id="c"></canvas><div id="over"><div id="card"><h1 id="title">사과게임</h1><p id="msg">드래그로 사각형을 그려<br>합이 <strong>10</strong>이 되면 사과가 사라져요.<br>제한 시간은 120초!</p><button id="go">시작하기</button></div></div></main>
 <script>
 const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d'),S=64,TIME=120;
 let cols,rows,board=[],score=0,left=TIME,playing=false,drag=null,pops=[],last=0,mute=false,best=0,ac;
-try{best=+localStorage.getItem('apple-best')||0}catch{}
-$('best').textContent=best;
+// 판 크기: 짧은 변 x 긴 변. 세로 화면에서는 눕히지 않고 세운다. 최고 점수는 크기별로 저장한다.
+const intro=$('msg').innerHTML,bestKey=()=>'apple-best'+(size==='10x17'?'':'-'+size);
+let size='10x17';
+function setSize(s){
+  size=[...$('size').options].some(o=>o.value===s)?s:'10x17';$('size').value=size;best=0;
+  try{localStorage.setItem('apple-size',size);best=+localStorage.getItem(bestKey())||0}catch{}
+  $('best').textContent=best;
+}
+try{setSize(localStorage.getItem('apple-size'))}catch{setSize()}
 
 // 사과 그림은 한 번만 그려 두고 재사용
 function sprite(lit){
@@ -82,7 +90,7 @@ function layout(){
   cv.width=cols*S+24;cv.height=rows*S+24;cv.style.width=cv.width*k+'px';cv.style.height=cv.height*k+'px';bg=wood();
 }
 function newBoard(){
-  const tall=innerHeight>innerWidth;cols=tall?10:17;rows=tall?17:10;
+  const tall=innerHeight>innerWidth,[a,b]=size.split('x').map(Number);cols=tall?a:b;rows=tall?b:a;
   do{board=Array.from({length:cols*rows},()=>1+Math.random()*9|0)}while(board.reduce((a,b)=>a+b)%10);
   layout();
 }
@@ -111,11 +119,17 @@ function start(){
 }
 function end(cleared){
   playing=false;drag=null;
-  if(score>best){best=score;try{localStorage.setItem('apple-best',best)}catch{}$('best').textContent=best}
+  if(score>best){best=score;try{localStorage.setItem(bestKey(),best)}catch{}$('best').textContent=best}
   $('title').textContent=cleared?'더 지울 사과가 없어요':'시간 끝!';
   $('msg').innerHTML=`이번 점수 <strong>${score}</strong>점<br>최고 점수 ${best}점`;
   $('go').textContent='다시 하기';$('over').hidden=false;
 }
+// 크기를 바꾸면 하던 판을 접고 시작 화면으로 돌아간다
+function home(){
+  score=0;left=TIME;pops=[];drag=null;playing=false;newBoard();$('score').textContent=0;
+  $('title').textContent='사과게임';$('msg').innerHTML=intro;$('go').textContent='시작하기';$('over').hidden=false;
+}
+$('size').onchange=e=>{setSize(e.target.value);home();e.target.blur()};
 for(const n of['selectstart','dragstart','contextmenu'])document.addEventListener(n,e=>e.preventDefault());
 document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
 const pos=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height]};
@@ -153,7 +167,7 @@ $('snd').onclick=()=>{mute=!mute;$('snd').textContent=mute?'소리 끔':'소리 
 addEventListener('resize',()=>{if(!playing&&!score)newBoard();else layout()});
 window.claude?.hot?.snapshot?.(()=>({cols,rows,board,score,left,playing,mute}));
 function boot(d){
-  if(d?.board){({cols,rows,board,score,left,playing,mute}=d);layout();$('score').textContent=score;$('over').hidden=playing;$('snd').textContent=mute?'소리 끔':'소리 켬'}
+  if(d?.board){({cols,rows,board,score,left,playing,mute}=d);setSize(Math.min(cols,rows)+'x'+Math.max(cols,rows));layout();$('score').textContent=score;$('over').hidden=playing;$('snd').textContent=mute?'소리 끔':'소리 켬'}
   else newBoard();
   requestAnimationFrame(frame);
 }

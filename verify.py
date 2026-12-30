@@ -3,7 +3,7 @@ import sys
 from lib import *
 L.pathbuf.restype=u8;L.alpha.argtypes=[ct.c_float]
 def replay(b,score):
-    b=b.reshape(10,17).copy();n=L.pathlen();got=0
+    b=b.reshape(R,C).copy();n=L.pathlen();got=0
     for t,l,e,r,c in np.ctypeslib.as_array(L.pathbuf(),(n*5,)).reshape(n,5).copy() if n else ():
         q=b[t:e+1,l:r+1];assert q.sum()==10,'합이 10이 아님';assert (q>0).sum()==c,'개수 불일치'
         got+=int(c);q[:]=0
