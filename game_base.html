@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>사과게임</title>
+<meta name="claude:search" content="사과를 사각형으로 드래그해 숫자의 합을 10으로 만들어 지우는 퍼즐 게임입니다. 120초 안에 많이 지울수록 점수가 높고, 마우스와 터치를 지원합니다. 나무 상자에 담긴 빨간 사과 화면이며 Apple Game, Fruit Box로도 불립니다.">
+<link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+html,body{overscroll-behavior:none;touch-action:none}
+body{height:100vh;height:100dvh;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px;background:#26381f;color:#fff4dc;font-family:Jua,system-ui,sans-serif;user-select:none;-webkit-user-select:none;overflow:hidden}
+header{width:100%;max-width:900px;display:flex;align-items:center;gap:10px;font-size:20px}
+header b{font-weight:400;font-size:28px;color:#ffd45c;min-width:2ch}
+header small{font-size:13px;opacity:.7;margin-right:auto}
+button{font:inherit;font-size:15px;border:0;border-radius:10px;padding:8px 12px;background:#f3dfb4;color:#4a2b12;cursor:pointer}
+#bar{width:100%;max-width:900px;display:flex;align-items:center;gap:8px}
+#track{flex:1;height:12px;border-radius:6px;background:#0006;overflow:hidden}
+#fill{height:100%;background:#8fd14f;transform-origin:left}
+#sec{width:3.5ch;text-align:right}
+main{flex:1;min-height:0;width:100%;display:grid;place-items:center;position:relative}
+canvas{touch-action:none;border-radius:14px;box-shadow:0 8px 24px #0008}
+#over{position:absolute;inset:0;display:grid;place-items:center}
+#over[hidden]{display:none}
+#card{background:#fff6e2;color:#4a2b12;border-radius:18px;padding:22px 30px;text-align:center;box-shadow:0 12px 40px #000a;max-width:90%}
+#card h1{font-weight:400;font-size:30px}
+#card p{margin:10px 0 16px;line-height:1.6}
+#card button{background:#c8281e;color:#fff;font-size:20px;padding:10px 26px}
+</style>
+</head>
+<body>
+<header>점수 <b id="score">0</b><small>최고 <span id="best">0</span></small><button id="snd">소리 켬</button><button id="again">새 게임</button></header>
+<div id="bar"><div id="track"><div id="fill"></div></div><span id="sec">120</span></div>
+<main><canvas id="c"></canvas><div id="over"><div id="card"><h1 id="title">사과게임</h1><p id="msg">드래그로 사각형을 그려<br>합이 <strong>10</strong>이 되면 사과가 사라져요.<br>제한 시간은 120초!</p><button id="go">시작하기</button></div></div></main>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d'),S=64,TIME=120;
+let cols,rows,board=[],score=0,left=TIME,playing=false,drag=null,pops=[],last=0,mute=false,best=0,ac;
+try{best=+localStorage.getItem('apple-best')||0}catch{}
+$('best').textContent=best;
+
+// 사과 그림은 한 번만 그려 두고 재사용
+function sprite(lit){
+  const c=document.createElement('canvas');c.width=c.height=192;const x=c.getContext('2d');x.scale(3,3);
+  const body=()=>{x.beginPath();x.moveTo(32,17);
+    x.bezierCurveTo(40,10,60,13,59,33);x.bezierCurveTo(58,49,46,62,39,60);x.bezierCurveTo(35,58,29,58,25,60);
+    x.bezierCurveTo(18,62,6,49,5,33);x.bezierCurveTo(4,13,24,10,32,17);x.closePath()};
+  x.shadowColor='#0007';x.shadowBlur=9;x.shadowOffsetY=6;
+  let gr=x.createRadialGradient(23,25,3,33,36,34);
+  (lit?['#fff2a8','#ffb21f','#c25a00']:['#ff7a55','#d51f1f','#6e0712']).forEach((k,i)=>gr.addColorStop(i/2,k));
+  x.fillStyle=gr;body();x.fill();x.shadowColor='transparent';
+  x.save();body();x.clip();
+  let s=7;const rnd=()=>(s=s*16807%2147483647)/2147483647;
+  x.strokeStyle='#ffd27a30';x.lineWidth=.7;
+  for(let i=0;i<28;i++){const a=4+rnd()*56;x.beginPath();x.moveTo(32+(a-32)*.3,17);x.quadraticCurveTo(a,26+rnd()*10,32+(a-32)*.6,40+rnd()*18);x.stroke()}
+  x.fillStyle='#ffe6a866';for(let i=0;i<60;i++){x.beginPath();x.arc(5+rnd()*54,14+rnd()*46,.25+rnd()*.45,0,7);x.fill()}
+  gr=x.createRadialGradient(32,15,0,32,16,13);gr.addColorStop(0,'#3a0500aa');gr.addColorStop(1,'#3a050000');x.fillStyle=gr;x.fillRect(0,0,64,40);
+  gr=x.createRadialGradient(18,23,0,18,23,11);gr.addColorStop(0,'#ffffffbb');gr.addColorStop(1,'#ffffff00');x.fillStyle=gr;x.fillRect(5,10,28,28);
+  x.restore();
+  x.strokeStyle='#5a3413';x.lineWidth=2.6;x.lineCap='round';x.beginPath();x.moveTo(32,18);x.quadraticCurveTo(31,9,35,4);x.stroke();
+  gr=x.createLinearGradient(35,4,52,14);gr.addColorStop(0,'#a6d94a');gr.addColorStop(1,'#2f6b1d');x.fillStyle=gr;
+  x.beginPath();x.moveTo(34,11);x.quadraticCurveTo(41,0,54,6);x.quadraticCurveTo(46,17,34,11);x.fill();
+  x.strokeStyle='#e4f7a877';x.lineWidth=.8;x.beginPath();x.moveTo(35,11);x.quadraticCurveTo(44,7,51,7);x.stroke();
+  return c;
+}
+const red=sprite(false),gold=sprite(true);
+
+// 나무 상자 배경
+function wood(){
+  const c=document.createElement('canvas');c.width=cv.width;c.height=cv.height;const x=c.getContext('2d'),W=c.width,H=c.height;
+  let s=99;const rnd=()=>(s=s*16807%2147483647)/2147483647;
+  for(let y=0;y<H;y+=S*1.7){
+    x.fillStyle=`hsl(31 45% ${44+rnd()*7}%)`;x.fillRect(0,y,W,S*1.7);
+    for(let i=0;i<22;i++){const yy=y+rnd()*S*1.7;x.strokeStyle=`rgba(70,35,8,${.08+rnd()*.16})`;x.lineWidth=1+rnd()*2;x.beginPath();x.moveTo(0,yy);x.bezierCurveTo(W*.3,yy+rnd()*14-7,W*.7,yy+rnd()*14-7,W,yy);x.stroke()}
+    x.fillStyle='#3a1d0699';x.fillRect(0,y,W,3);
+  }
+  const v=x.createRadialGradient(W/2,H/2,Math.min(W,H)*.3,W/2,H/2,Math.max(W,H)*.7);v.addColorStop(0,'#0000');v.addColorStop(1,'#2a120066');x.fillStyle=v;x.fillRect(0,0,W,H);
+  return c;
+}
+let bg;
+function layout(){
+  const m=document.querySelector('main'),k=Math.min(m.clientWidth/(cols*S+24),m.clientHeight/(rows*S+24));
+  cv.width=cols*S+24;cv.height=rows*S+24;cv.style.width=cv.width*k+'px';cv.style.height=cv.height*k+'px';bg=wood();
+}
+function newBoard(){
+  const tall=innerHeight>innerWidth;cols=tall?10:17;rows=tall?17:10;
+  do{board=Array.from({length:cols*rows},()=>1+Math.random()*9|0)}while(board.reduce((a,b)=>a+b)%10);
+  layout();
+}
+// 지울 수 있는 사각형이 남았는지 확인
+function hasMove(){
+  for(let t=0;t<rows;t++){const col=Array(cols).fill(0);
+    for(let b=t;b<rows;b++){for(let i=0;i<cols;i++)col[i]+=board[b*cols+i];
+      const seen=new Set([0]);let sum=0;for(const v of col){sum+=v;if(seen.has(sum-10))return true;seen.add(sum)}}}
+  return false;
+}
+function picked(){
+  if(!drag)return[];
+  const x0=Math.min(drag.x,drag.X),x1=Math.max(drag.x,drag.X),y0=Math.min(drag.y,drag.Y),y1=Math.max(drag.y,drag.Y),out=[];
+  board.forEach((v,i)=>{const x=12+(i%cols+.5)*S,y=12+((i/cols|0)+.5)*S;
+    if(v&&x>=x0-S*.2&&x<=x1+S*.2&&y>=y0-S*.2&&y<=y1+S*.2)out.push(i)});
+  return out;
+}
+function beep(n){
+  if(mute||!ac)return;const t=ac.currentTime;
+  [0,.07].forEach((d,i)=>{const o=ac.createOscillator(),a=ac.createGain();o.frequency.value=(i?880:587)*(1+n*.03);
+    a.gain.setValueAtTime(.15,t+d);a.gain.exponentialRampToValueAtTime(.001,t+d+.18);o.connect(a).connect(ac.destination);o.start(t+d);o.stop(t+d+.2)});
+}
+function start(){
+  try{ac=ac||new AudioContext();ac.resume()}catch{}
+  score=0;left=TIME;pops=[];drag=null;newBoard();playing=true;$('over').hidden=true;$('score').textContent=0;
+}
+function end(cleared){
+  playing=false;drag=null;
+  if(score>best){best=score;try{localStorage.setItem('apple-best',best)}catch{}$('best').textContent=best}
+  $('title').textContent=cleared?'더 지울 사과가 없어요':'시간 끝!';
+  $('msg').innerHTML=`이번 점수 <strong>${score}</strong>점<br>최고 점수 ${best}점`;
+  $('go').textContent='다시 하기';$('over').hidden=false;
+}
+for(const n of['selectstart','dragstart','contextmenu'])document.addEventListener(n,e=>e.preventDefault());
+document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
+const pos=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height]};
+cv.onpointerdown=e=>{if(!playing)return;cv.setPointerCapture(e.pointerId);const[x,y]=pos(e);drag={x,y,X:x,Y:y}};
+cv.onpointermove=e=>{if(drag)[drag.X,drag.Y]=pos(e)};
+cv.onpointercancel=()=>drag=null;
+cv.onpointerup=e=>{
+  if(!drag)return;[drag.X,drag.Y]=pos(e);const p=picked();drag=null;
+  if(p.reduce((a,i)=>a+board[i],0)!==10)return;
+  p.forEach(i=>{pops.push({x:12+(i%cols)*S,y:12+(i/cols|0)*S,vx:Math.random()*240-120,vy:-200-Math.random()*200,a:0,n:board[i]});board[i]=0});
+  score+=p.length;$('score').textContent=score;beep(p.length);
+  if(!hasMove())end(true);
+};
+function apple(img,x,y,n){
+  g.drawImage(img,x+2,y+2,S-4,S-4);
+  g.font='34px Jua,system-ui';g.textAlign='center';g.textBaseline='middle';g.lineJoin='round';
+  g.lineWidth=5;g.strokeStyle='#4a0a05cc';g.strokeText(n,x+S/2,y+S*.6);g.fillStyle='#fff';g.fillText(n,x+S/2,y+S*.6);
+}
+function frame(t){
+  const dt=Math.min((t-last)/1000||0,.25);last=t;
+  if(playing){left=Math.max(0,left-dt);if(!left)end(false)}
+  $('fill').style.transform=`scaleX(${left/TIME})`;$('fill').style.background=left>20?'#8fd14f':'#ff5a36';$('sec').textContent=Math.ceil(left);
+  g.drawImage(bg,0,0);
+  const p=picked(),sum=p.reduce((a,i)=>a+board[i],0),sel=new Set(p);
+  board.forEach((v,i)=>{if(v)apple(sel.has(i)?gold:red,12+(i%cols)*S,12+(i/cols|0)*S,v)});
+  pops=pops.filter(q=>q.a<.8);
+  for(const q of pops){q.a+=dt;q.vy+=900*dt;q.x+=q.vx*dt;q.y+=q.vy*dt;g.globalAlpha=Math.max(0,1-q.a/.8);apple(gold,q.x,q.y,q.n)}
+  g.globalAlpha=1;
+  if(drag){const ok=sum===10;g.fillStyle=ok?'#ffffff40':'#4ab0ff30';g.strokeStyle=ok?'#fff':'#9fd4ff';g.lineWidth=4;
+    const x=Math.min(drag.x,drag.X),y=Math.min(drag.y,drag.Y),w=Math.abs(drag.X-drag.x),h=Math.abs(drag.Y-drag.y);g.fillRect(x,y,w,h);g.strokeRect(x,y,w,h)}
+  requestAnimationFrame(frame);
+}
+$('go').onclick=$('again').onclick=start;
+$('snd').onclick=()=>{mute=!mute;$('snd').textContent=mute?'소리 끔':'소리 켬'};
+addEventListener('resize',()=>{if(!playing&&!score)newBoard();else layout()});
+window.claude?.hot?.snapshot?.(()=>({cols,rows,board,score,left,playing,mute}));
+function boot(d){
+  if(d?.board){({cols,rows,board,score,left,playing,mute}=d);layout();$('score').textContent=score;$('over').hidden=playing;$('snd').textContent=mute?'소리 끔':'소리 켬'}
+  else newBoard();
+  requestAnimationFrame(frame);
+}
+window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data);
+</script>
+</body>
+</html>

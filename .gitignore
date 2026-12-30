@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.so
+*.npz
+net*.pt
+*.log
+a390.png
+a1100.png
+e390.png
+e1100.png
+.DS_Store
