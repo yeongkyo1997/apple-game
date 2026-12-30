@@ -201,16 +201,14 @@ API int solve(const u8*b,int K,int mode,int mult){return run(me,b,K,mode,mult,me
 API void seed(u64 s){me.rs=s*0x9E3779B97F4A7C15ull|1;}
 API void threads(int n){me.T=max(1,min(n,64));} // 이 스레드에서 부르는 solve가 쓸 스레드 수. WASM은 항상 1개
 #ifndef __wasm__
-// 학습용: 한 판에서 같은 층의 상태 G개와 각각의 최종 점수
-API int sample(const u8*b,int level,int K,int mode,int mult,int rollK,int G,u8*outb,u8*outcov,float*lab){
+// 학습용: 한 판에서 같은 층의 상태 G개와, 각각을 빔 폭 rollK로 reps번 끝까지 풀었을 때 남은 사과 수(lab[G][reps])
+API int sample(const u8*b,int level,int K,int mode,int mult,int rollK,int reps,int G,u8*outb,float*lab){
   vector<St> d;run(me,b,K,mode,mult,nullptr,nullptr,level,&d);
-  if(d.empty())return 0;
+  if((int)d.size()<G)return 0;
   for(size_t i=d.size()-1;i>0;i--)swap(d[i],d[xs(me.rs)%(i+1)]);
-  int g=min<int>(G,d.size());Move mv[MV];
-  for(int i=0;i<g;i++){memcpy(outb+i*N,d[i].b,N);int cv[N];cover(mv,gen(d[i].b,mv),cv);
-    for(int j=0;j<N;j++)outcov[i*N+j]=min(cv[j],255);
-    lab[i]=N-run(me,d[i].b,rollK,mode,mult,nullptr,nullptr);}
-  return g;
+  for(int i=0;i<G;i++){memcpy(outb+i*N,d[i].b,N);
+    for(int j=0;j<reps;j++)lab[i*reps+j]=N-run(me,d[i].b,rollK,1,3,nullptr,nullptr);}
+  return G;
 }
 API float neteval(const u8*b){Move mv[MV];int cv[N],k=gen(b,mv);cover(mv,k,cv);return net(b,mv,k,cv);}
 API void featb(const u8*b,int n,float*o){Move mv[MV];for(int i=0;i<n;i++){int cv[N],k=gen(b+i*N,mv);cover(mv,k,cv);feats(b+i*N,mv,k,cv,o+i*IN);}}

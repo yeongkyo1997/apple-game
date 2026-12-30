@@ -1,9 +1,11 @@
 import sys,numpy as np,torch,torch.nn as nn,torch.nn.functional as F,time,os
-torch.set_num_threads(2);torch.manual_seed(0)
+torch.manual_seed(0)
 files=sys.argv[2:];secs=float(sys.argv[1])
-D=[np.load(x) for x in files];X=np.concatenate([d['X'] for d in D]);V=np.concatenate([d['V'] for d in D]);Y=np.concatenate([d['Y'] for d in D])
-X,V,Y=map(torch.from_numpy,(X,V,Y));n=len(X);nv=n//12
-pm=torch.randperm(n,generator=torch.Generator().manual_seed(1));va,tr=pm[:nv],pm[nv:]
+D=[np.load(x) for x in files];X=np.concatenate([d['X'] for d in D]);B=np.concatenate([d['B'] for d in D]);Y=np.concatenate([d['Y'] for d in D])
+X,Y=map(torch.from_numpy,(X,Y));n=len(X)
+# 같은 판이 학습과 검증에 함께 들어가지 않게 판 단위로 나눈다
+u=np.random.default_rng(1).permutation(np.unique(B));isva=np.isin(B,u[:len(u)//12]);va,tr=(torch.from_numpy(np.flatnonzero(q)) for q in(isva,~isva));nv=len(va)
+assert not set(B[isva])&set(B[~isva])
 from lib import *
 Xn=X.numpy().reshape(-1,170).copy();Fe=np.zeros((len(Xn),40),np.float32);L.featb(p(Xn),len(Xn),f(Fe));Fe=torch.from_numpy(Fe).view(n,-1,40)
 hand=Fe[...,33]*200-.3*Fe[...,35]/.03+Fe[...,34]*20

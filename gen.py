@@ -1,13 +1,21 @@
+# 학습 데이터 생성: python gen.py seed 초 출력.npz [스레드=코어 수] [rollK=100] [reps=1]
+# 판 하나가 작업 하나이고 판마다 난수가 독립이라, 스레드 수와 무관하게 i번째 판의 내용이 같다.
 import sys;from lib import *
-sd=int(sys.argv[1]);secs=float(sys.argv[2]);A,Bb,D,mode,out=float(sys.argv[3]),float(sys.argv[4]),float(sys.argv[5]),int(sys.argv[6]),sys.argv[7]
-L.params(A,Bb,D);L.seed(sd)
-if mode==2:w=np.fromfile('w.bin',np.float32);L.load(f(w))
-r=np.random.default_rng(sd+10**6);G=12;X=[];V=[];Y=[];t=time.time()
-while time.time()-t<secs:
-    b=r.integers(1,10,170).astype(np.uint8)
-    if b.sum()%10:continue
-    for lv in r.integers(4,135,3):
-        o=np.zeros((G,170),np.uint8);c=o.copy();y=np.zeros(G,np.float32)
-        n=L.sample(p(b),int(lv),int(r.choice([8,30])),mode,3,8 if mode==2 else 10,G,p(o),p(c),f(y))
-        if n==G:X.append(o);V.append(c);Y.append(y)
-np.savez(out,X=np.array(X),V=np.array(V),Y=np.array(Y));print(out,len(X),np.std(Y,axis=1).mean())
+from concurrent.futures import ThreadPoolExecutor
+a=sys.argv;sd,secs,out=int(a[1]),float(a[2]),a[3]
+T,RK,REPS=[int(a[i]) if len(a)>i else d for i,d in((4,os.cpu_count()),(5,100),(6,1))]
+G,LV=12,4;L.params(1,.3,1);t0=time.time()
+def work(i):
+    if time.time()-t0>secs:return None
+    r=np.random.default_rng([sd,i]);b=board(r);L.seed(int(r.integers(1,2**62)));R=[]
+    for lv in r.integers(4,135,LV):
+        o=np.zeros((G,170),np.uint8);y=np.zeros((G,REPS),np.float32)
+        if L.sample(p(b),int(lv),int(r.choice([30,100])),1,3,RK,REPS,G,p(o),f(y))==G:R.append((o,y.mean(1),i,lv))
+    return R
+if __name__=='__main__':
+    D=[];i=0
+    with ThreadPoolExecutor(T) as e:
+        while time.time()-t0<secs:
+            D+=[g for R in e.map(work,range(i,i+T*8)) if R for g in R];i+=T*8
+    X,Y,B,V=map(np.array,zip(*D));np.savez_compressed(out,X=X,Y=Y,B=B+sd*10**7,V=V)
+    print(out,len(X),'그룹',len(set(B)),'판, 층내 std %.2f'%Y.std(1).mean(),'%.0f초'%(time.time()-t0))
