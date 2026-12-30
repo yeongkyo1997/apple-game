@@ -7,3 +7,6 @@ net*.pt
 *.png
 .DS_Store
 *.wasm
+lab/az6/_*.cpp
+lab/az6/smoke.pt
+lab/az6/az_7x7.pt
