@@ -3,15 +3,23 @@
 #include <cstring>
 #include <vector>
 #include <algorithm>
-#include <unordered_set>
+#include <memory>
+#ifndef __wasm__
+#include <thread>
+#include <atomic>
+#include <mutex>
+#include <condition_variable>
+#include <functional>
+#endif
 using namespace std;
 typedef uint8_t u8; typedef uint64_t u64;
-enum{R=10,C=17,N=170};
+enum{R=10,C=17,N=170,MV=1024}; // MV: 한 판에서 가능한 수는 (위,아래,왼쪽) 조합 935개 이하
 #define API extern "C" __attribute__((visibility("default"),used))
 struct Move{u8 t,l,b,r,n;};
-static u64 Z[N][10],rs=88172645463325252ull;
-static u64 rnd(){rs^=rs<<13;rs^=rs>>7;rs^=rs<<17;return rs;}
-static void init(){static bool d=false;if(d)return;d=true;for(auto&a:Z)for(auto&x:a)x=rnd();}
+static u64 xs(u64&s){s^=s<<13;s^=s>>7;s^=s<<17;return s;}
+static const struct Zob{u64 z[N][10];Zob(){u64 s=88172645463325252ull;for(auto&a:z)for(auto&x:a)x=xs(s);}}ZB;
+static const auto&Z=ZB.z;
+static u64 mix(u64 x){x=(x^x>>30)*0xBF58476D1CE4E5B9ull;x=(x^x>>27)*0x94D049BB133111EBull;return x^x>>31;}
 static int gen(const u8*b,Move*o){
   int k=0;
   for(int t=0;t<R;t++){
@@ -51,7 +59,7 @@ static void feats(const u8*b,const Move*m,int k,const int*cv,float*f){
     if(!cv[i]){f[8+v]+=.1f;un++;}else if(cv[i]<3)f[17+v]+=.1f;
     if(i%C<C-1&&b[i+1]==v)adj++;if(i<N-C&&b[i+C]==v)adj++;}
   for(int i=0;i<k;i++)f[27+min(m[i].n-2,4)]+=.1f;
-  int dis=0;static u8 us[N];memset(us,0,N); // 서로 겹치지 않게 고를 수 있는 수의 개수(작은 것부터)
+  int dis=0;u8 us[N]={0}; // 서로 겹치지 않게 고를 수 있는 수의 개수(작은 것부터)
   for(int n=2;n<=10;n++)for(int i=0;i<k;i++)if(m[i].n==n){bool ok=true;
     for(int y=m[i].t;y<=m[i].b&&ok;y++)for(int x=m[i].l;x<=m[i].r;x++)if(us[y*C+x]){ok=false;break;}
     if(ok){dis++;for(int y=m[i].t;y<=m[i].b;y++)memset(us+y*C+m[i].l,1,m[i].r-m[i].l+1);}}
@@ -64,76 +72,146 @@ static float net(const u8*b,const Move*m,int k,const int*cv){
   for(int i=0;i<H2;i++){float a=0;for(int j=0;j<H1;j++)a+=w2[i][j]*y[j];a+=b2[i];z[i]=a>0?a:0;}
   float o=b3[0];for(int i=0;i<H2;i++)o+=w3[i]*z[i];return o;
 }
+// ---- 스레드 풀. 표(ticket)에 세대·다음 번호·개수를 함께 넣어, 늦게 깬 스레드가 지난 작업을 집지 못하게 한다.
+#ifndef __wasm__
+struct Pool{
+  vector<thread> th;atomic<u64> ticket{0};atomic<int> done{0};atomic<bool> quit{false};
+  const function<void(int)>*job=nullptr;mutex m;condition_variable cv;u64 gen_=0;
+  explicit Pool(int n){for(int i=0;i<n;i++)th.emplace_back([this]{loop();});}
+  ~Pool(){{lock_guard<mutex> g(m);quit=true;}cv.notify_all();for(auto&t:th)t.join();}
+  static bool open(u64 t){return (t>>20&0xFFFFF)<(t&0xFFFFF);}
+  bool step(){
+    u64 t=ticket.load(memory_order_acquire);
+    while(open(t))if(ticket.compare_exchange_weak(t,t+(1ull<<20),memory_order_acq_rel)){
+      (*job)(t>>20&0xFFFFF);done.fetch_add(1,memory_order_release);return true;}
+    return false;
+  }
+  void loop(){
+    for(int idle=0;!quit;){
+      if(step()){idle=0;continue;}
+      if(++idle<2000){this_thread::yield();continue;}
+      unique_lock<mutex> g(m);cv.wait(g,[&]{return quit||open(ticket.load());});idle=0;
+    }
+  }
+  void run(int n,const function<void(int)>&f){
+    if(!n)return;
+    {lock_guard<mutex> g(m);job=&f;done=0;ticket.store(++gen_<<40|(u64)n,memory_order_release);}
+    cv.notify_all();while(step());
+    while(done.load(memory_order_acquire)<n)this_thread::yield();
+  }
+};
+#endif
 // ---- 빔 서치
 struct Node{int par;Move m;};
 struct St{u8 b[N];u64 h;int node;float ev;int sum;};
 struct Cand{float s;int par;Move m;u64 h;};
-static vector<Node> nodes;
-static float evalState(St&s,int mode,Move*mv,int&k){
-  k=gen(s.b,mv);
+// 호출한 스레드마다 하나씩 갖는 상태. 가중치와 params는 전역이며 푸는 동안 바꾸지 않는다.
+struct Ctx{
+  u64 rs=88172645463325252ull;int T=1;vector<Node> nodes;Move P[100];int PL=0;
+#ifndef __wasm__
+  unique_ptr<Pool> pool;
+#endif
+  // [0,n)을 grain개씩 나눠 f(조각 번호, 시작, 끝)을 실행. 나누는 방식이 스레드 수와 무관해 결과도 같다.
+  template<class F>void each(int n,int grain,F f){
+    int k=(n+grain-1)/grain;auto g=[&](int i){f(i,i*grain,min(n,(i+1)*grain));};
+#ifndef __wasm__
+    if(T>1&&k>1){if(!pool||(int)pool->th.size()!=T-1)pool.reset(new Pool(T-1));pool->run(k,g);return;}
+#endif
+    for(int i=0;i<k;i++)g(i);
+  }
+};
+#ifdef __wasm__
+static Ctx me; // WASI에는 thread_local 소멸자 등록 함수가 없고 스레드도 하나뿐이다
+#else
+static thread_local Ctx me;
+#endif
+static float evalState(const St&s,int mode){
+  Move mv[MV];int k=gen(s.b,mv);
   if(mode==0)return A*s.sum;
   int cv[N];cover(mv,k,cv);
   if(mode==2)return net(s.b,mv,k,cv);
   if(mode==3){float x[IN];feats(s.b,mv,k,cv,x);float o=0;for(int i=0;i<IN;i++)o+=x[i]*LW[i];return o;}
   int un=0;for(int i=0;i<N;i++)un+=s.b[i]&&!cv[i];
   float e=A*s.sum-B*k+D*un;return mode==4?e+AL*net(s.b,mv,k,cv):e;
-  return A*s.sum-B*k+D*un;
+}
+static void apply(St&s,const Cand&q){
+  for(int y=q.m.t;y<=q.m.b;y++)memset(s.b+y*C+q.m.l,0,q.m.r-q.m.l+1);
+  s.sum-=10;s.h=q.h;
+}
+// 점수가 좋은 순으로 서로 다른 판을 cap개까지 v 앞쪽에 모은다. 필요한 만큼만 부분 선택하므로 전체 정렬이 없다.
+static int pickUnique(vector<Cand>&v,int cap,vector<u64>&tab){
+  size_t sz=64;while(sz<(size_t)cap*2)sz*=2;
+  tab.assign(sz,0);int out=0;size_t i=0;
+  while(out<cap&&i<v.size()){
+    size_t e=min(v.size(),i+(cap-out));
+    if(e<v.size())nth_element(v.begin()+i,v.begin()+e,v.end(),[](const Cand&a,const Cand&b){return a.s<b.s;});
+    for(;i<e;i++){u64 key=v[i].h|1;size_t p=(v[i].h>>20)&(sz-1);
+      while(tab[p]&&tab[p]!=key)p=(p+1)&(sz-1);
+      if(!tab[p]){tab[p]=key;v[out++]=v[i];}}
+  }
+  return out;
 }
 // dump: 특정 층의 상태를 뽑을 때 사용
-static int run(const u8*b0,int K,int mode,int mult,Move*path,int*plen,int dl=-1,vector<St>*dump=nullptr){
-  init();nodes.clear();nodes.push_back({-1,{}});
-  vector<vector<St>> lv(N+1);vector<vector<Cand>> cd(N+1);
-  vector<vector<St>> &L=lv;
+static int run(Ctx&X,const u8*b0,int K,int mode,int mult,Move*path,int*plen,int dl=-1,vector<St>*dump=nullptr){
+  const int cap=K*(mode?mult:1);const size_t keep=(size_t)cap*3;const float shift=mode==2?0:A*10;const u64 salt=xs(X.rs);
+  auto&nodes=X.nodes;nodes.clear();nodes.push_back({-1,{}});
+  vector<vector<St>> L(N+1);vector<vector<Cand>> cd(N+11);vector<float> cut(N+11,1e30f);
+  vector<vector<Cand>> loc;vector<u64> tab;vector<float> ev;vector<int> id;
   St s0;memcpy(s0.b,b0,N);s0.h=0;s0.node=0;s0.sum=0;int start=0;
   for(int i=0;i<N;i++){s0.h^=Z[i][b0[i]];s0.sum+=b0[i];start+=!b0[i];}
-  static Move mv[4000];int k,best=start,bn=0;
-  const size_t cap=(size_t)K*(mode?mult:1);
-  auto cmp=[](const Cand&a,const Cand&b){return a.s<b.s;};
-  auto trim=[&](vector<Cand>&v,size_t c){if(v.size()>c){nth_element(v.begin(),v.begin()+c,v.end(),cmp);v.resize(c);}};
-  int lo=start;
+  s0.ev=evalState(s0,mode);
+  int best=start,bn=0;
   for(int c=start;c<=N;c++){
-    vector<St> cur;
-    if(c==start)cur.push_back(s0);
-    else{ auto&v=cd[c];if(v.empty())continue;
-      sort(v.begin(),v.end(),cmp);unordered_set<u64> seen;
-      for(auto&q:v){if(cur.size()>=cap)break;if(!seen.insert(q.h).second)continue;
-        // 부모는 최대 10층 앞에 있음
-        int pl=c-q.m.n;St s=L[pl][q.par];
-        for(int y=q.m.t;y<=q.m.b;y++)memset(s.b+y*C+q.m.l,0,q.m.r-q.m.l+1);
-        s.sum-=10;s.h=q.h;nodes.push_back({s.node,q.m});s.node=nodes.size()-1;cur.push_back(s);}
-      vector<Cand>().swap(v);
+    auto&v=cd[c];int n=0;const int base=nodes.size();
+    auto build=[&](St&s,const Cand&q){s=L[c-q.m.n][q.par];apply(s,q);}; // 부모는 최대 10층 앞에 있음
+    if(c==start){L[c].push_back(s0);if(c==dl&&dump){*dump=L[c];return best;}}
+    else{
+      if(v.empty())continue;
+      n=pickUnique(v,cap,tab);ev.resize(n);id.resize(n);
+      X.each(n,32,[&](int,int a,int z){St s;for(int i=a;i<z;i++){build(s,v[i]);ev[i]=evalState(s,mode);id[i]=i;}});
+      if(c==dl&&dump){dump->resize(n);for(int i=0;i<n;i++)build((*dump)[i],v[i]);return c;}
+      if(n>K){nth_element(id.begin(),id.begin()+K,id.end(),[&](int a,int b){return ev[a]<ev[b];});n=K;}
+      L[c].resize(n);nodes.resize(base+n);best=c;bn=base;
     }
-    for(auto&s:cur)s.ev=evalState(s,mode,mv,k);
-    if(c>best){best=c;bn=cur[0].node;}
-    if(c==dl&&dump){*dump=cur;return best;}
-    if((int)cur.size()>K){nth_element(cur.begin(),cur.begin()+K,cur.end(),[](const St&a,const St&b){return a.ev<b.ev;});cur.resize(K);}
-    L[c].swap(cur);
-    for(int i=0;i<(int)L[c].size();i++){St&s=L[c][i];k=gen(s.b,mv);
-      for(int j=0;j<k;j++){Move&m=mv[j];u64 h=s.h;
-        for(int y=m.t;y<=m.b;y++)for(int x=m.l;x<=m.r;x++){int p=y*C+x;h^=Z[p][s.b[p]]^Z[p][0];}
-        auto&v=cd[c+m.n];v.push_back({s.ev-(mode==2?0:A*10)+(rnd()&1023)*(1.f/1024),i,m,h});
-        if(v.size()>cap*6+64)trim(v,cap*3);}}
-    if(c-10>=lo)vector<St>().swap(L[c-10]);
+    // 살아남은 상태를 만들고 다음 수를 펼친다. 후보는 조각별로 모았다가 층별로 합친다.
+    const int m=L[c].size(),chunks=(m+31)/32;
+    if((int)loc.size()<chunks*9)loc.resize(chunks*9);
+    X.each(m,32,[&](int ch,int a,int z){
+      Move mv[MV];vector<Cand>*o=&loc[ch*9];for(int j=0;j<9;j++)o[j].clear();
+      for(int i=a;i<z;i++){St&s=L[c][i];
+        if(c!=start){const Cand&q=v[id[i]];build(s,q);s.ev=ev[id[i]];nodes[base+i]={s.node,q.m};s.node=base+i;}
+        int k=gen(s.b,mv);
+        for(int j=0;j<k;j++){const Move&w=mv[j];u64 h=s.h;
+          for(int y=w.t;y<=w.b;y++)for(int x=w.l;x<=w.r;x++){int p=y*C+x;h^=Z[p][s.b[p]]^Z[p][0];}
+          float sc=s.ev-shift+(mix(h^salt^(u64)i<<40)&1023)*(1.f/1024);
+          if(sc<=cut[c+w.n])o[w.n-2].push_back({sc,i,w,h});}}});
+    X.each(9,1,[&](int j,int,int){auto&t=cd[c+j+2];
+      for(int ch=0;ch<chunks;ch++){auto&o=loc[ch*9+j];t.insert(t.end(),o.begin(),o.end());}
+      if(t.size()>keep*2+64){nth_element(t.begin(),t.begin()+keep-1,t.end(),[](const Cand&a,const Cand&b){return a.s<b.s;});
+        cut[c+j+2]=t[keep-1].s;t.resize(keep);}});
+    vector<Cand>().swap(v);
+    if(c-10>=start)vector<St>().swap(L[c-10]);
   }
   if(plen){int n=0;for(int x=bn;x>0;x=nodes[x].par)path[n++]=nodes[x].m;reverse(path,path+n);*plen=n;}
   return best;
 }
-static Move P[100];static int PL;static u8 inb[N];static float wb[20000];
-API u8*inbuf(){return inb;} API float*wbuf(){return wb;} API Move*pathbuf(){return P;} API int pathlen(){return PL;}
-API int solve(const u8*b,int K,int mode,int mult){return run(b,K,mode,mult,P,&PL);}
-API void seed(u64 s){init();rs=s*0x9E3779B97F4A7C15ull|1;}
+static u8 inb[N];
+API u8*inbuf(){return inb;} API Move*pathbuf(){return me.P;} API int pathlen(){return me.PL;}
+API int solve(const u8*b,int K,int mode,int mult){return run(me,b,K,mode,mult,me.P,&me.PL);}
+API void seed(u64 s){me.rs=s*0x9E3779B97F4A7C15ull|1;}
+API void threads(int n){me.T=max(1,min(n,64));} // 이 스레드에서 부르는 solve가 쓸 스레드 수. WASM은 항상 1개
 #ifndef __wasm__
 // 학습용: 한 판에서 같은 층의 상태 G개와 각각의 최종 점수
 API int sample(const u8*b,int level,int K,int mode,int mult,int rollK,int G,u8*outb,u8*outcov,float*lab){
-  vector<St> d;run(b,K,mode,mult,nullptr,nullptr,level,&d);
+  vector<St> d;run(me,b,K,mode,mult,nullptr,nullptr,level,&d);
   if(d.empty())return 0;
-  for(size_t i=d.size()-1;i>0;i--)swap(d[i],d[rnd()%(i+1)]);
-  int g=min<int>(G,d.size());static Move mv[4000];
+  for(size_t i=d.size()-1;i>0;i--)swap(d[i],d[xs(me.rs)%(i+1)]);
+  int g=min<int>(G,d.size());Move mv[MV];
   for(int i=0;i<g;i++){memcpy(outb+i*N,d[i].b,N);int cv[N];cover(mv,gen(d[i].b,mv),cv);
     for(int j=0;j<N;j++)outcov[i*N+j]=min(cv[j],255);
-    lab[i]=N-run(d[i].b,rollK,mode,mult,nullptr,nullptr);}
+    lab[i]=N-run(me,d[i].b,rollK,mode,mult,nullptr,nullptr);}
   return g;
 }
-API float neteval(const u8*b){static Move mv[4000];int cv[N],k=gen(b,mv);cover(mv,k,cv);return net(b,mv,k,cv);}
-API void featb(const u8*b,int n,float*o){static Move mv[4000];for(int i=0;i<n;i++){int cv[N],k=gen(b+i*N,mv);cover(mv,k,cv);feats(b+i*N,mv,k,cv,o+i*IN);}}
+API float neteval(const u8*b){Move mv[MV];int cv[N],k=gen(b,mv);cover(mv,k,cv);return net(b,mv,k,cv);}
+API void featb(const u8*b,int n,float*o){Move mv[MV];for(int i=0;i<n;i++){int cv[N],k=gen(b+i*N,mv);cover(mv,k,cv);feats(b+i*N,mv,k,cv,o+i*IN);}}
 #endif
